@@ -1,0 +1,286 @@
+for _, k in ipairs({"_BFStop", "_WHStop", "_BoatStop", "_BoatHPStop"}) do
+    if getgenv()[k] then pcall(getgenv()[k]) end
+end
+
+local run = true
+local cs = {}
+local G = (gethui and gethui()) or game:GetService("CoreGui")
+if G:FindFirstChild("BF_WH_GUI") then G.BF_WH_GUI:Destroy() end
+
+getgenv()._WHStop = function()
+    run = false
+    for _, c in ipairs(cs) do pcall(function() c:Disconnect() end) end
+    if G:FindFirstChild("BF_WH_GUI") then G.BF_WH_GUI:Destroy() end
+end
+
+local Players = game:GetService("Players")
+local HttpService = game:GetService("HttpService")
+local Workspace = game:GetService("Workspace")
+local TweenService = game:GetService("TweenService")
+
+local player = Players.LocalPlayer
+local req = (syn and syn.request) or (http and http.request) or http_request or (fluxus and fluxus.request) or request
+
+local webhookUrl = ""
+local guiClosed = false
+
+local function fmt(n)
+    return tostring(math.floor(tonumber(n) or 0)):reverse():gsub("(%d%d%d)", "%1,"):reverse():gsub("^,", "")
+end
+
+local data = player:WaitForChild("Data")
+local beliObj = data:WaitForChild("Beli")
+local fragObj = data:WaitForChild("Fragments")
+
+local lastB, lastF = beliObj.Value, fragObj.Value
+local boat, isResetting, cachedLbl = nil, false, nil
+
+local sbTimers = {}
+local isRumbling = false
+local rumblingTotal = 0
+local rumblingKilled = 0
+local terrorSpawnT = nil
+
+local function getKM()
+    if not cachedLbl or not cachedLbl.Parent then
+        for _, v in ipairs(player.PlayerGui:GetDescendants()) do
+            if v:IsA("TextLabel") and v.Text:match("^%d+m$") then
+                cachedLbl = v
+                break
+            end
+        end
+    end
+    if cachedLbl and cachedLbl.Visible then
+        local m = tonumber(cachedLbl.Text:match("^(%d+)m$"))
+        if m then
+            return string.format("%sm (%.1f km)", fmt(m), m / 1000)
+        end
+    end
+    return nil
+end
+
+-- Chỉ gửi nếu đã nhập link Webhook (không nhập thì bỏ qua êm ái, không lỗi)
+local function sendWH(title, db, df, sec, colorCode)
+    if not req or not run or webhookUrl == "" then return end
+    local fs = {
+        { name = "💰 Beli", value = "**$" .. fmt(beliObj.Value) .. "**" .. (db > 0 and (" (`+$" .. fmt(db) .. "`)") or ""), inline = true },
+        { name = "🟣 Frag", value = "**f" .. fmt(fragObj.Value) .. "**" .. (df > 0 and (" (`+f" .. fmt(df) .. "`)") or ""), inline = true }
+    }
+    if sec and sec > 0 then
+        table.insert(fs, { name = "⏱ Thoi gian ha", value = string.format("**%.1f giay**", sec), inline = true })
+    end
+    local km = getKM()
+    if km then
+        table.insert(fs, { name = "🧭 Khoang cach", value = km, inline = true })
+    end
+
+    pcall(function()
+        req({
+            Url = webhookUrl,
+            Method = "POST",
+            Headers = { ["Content-Type"] = "application/json" },
+            Body = HttpService:JSONEncode({
+                embeds = {{
+                    title = title .. " - " .. player.Name,
+                    color = colorCode or 3447003,
+                    fields = fs
+                }}
+            })
+        })
+    end)
+end
+
+-- === CHẠY NGAY CÁC TÍNH NĂNG THEO DÕI (KHÔNG CẦN CHỜ NHẬP WEBHOOK) ===
+local sbFolder = Workspace:FindFirstChild("SeaBeasts")
+local function onSBAdded(sb)
+    if not run or not sb then return end
+    sbTimers[sb] = tick()
+    task.wait(0.2)
+    local count = sbFolder and #sbFolder:GetChildren() or 1
+    if count >= 2 then
+        isRumbling = true
+        if count > rumblingTotal then rumblingTotal = count end
+    elseif not isRumbling then
+        rumblingTotal = 1
+        rumblingKilled = 0
+    end
+end
+
+if sbFolder then
+    for _, v in ipairs(sbFolder:GetChildren()) do onSBAdded(v) end
+    table.insert(cs, sbFolder.ChildAdded:Connect(onSBAdded))
+    table.insert(cs, sbFolder.ChildRemoved:Connect(function(sb)
+        task.delay(2, function()
+            sbTimers[sb] = nil
+            if sbFolder and #sbFolder:GetChildren() == 0 then
+                isRumbling = false
+                rumblingTotal = 0
+                rumblingKilled = 0
+            end
+        end)
+    end))
+end
+
+local enFolder = Workspace:FindFirstChild("Enemies")
+local function onEnemyAdded(en)
+    if not run or not en then return end
+    if en.Name:lower():find("terror") then terrorSpawnT = tick() end
+end
+
+if enFolder then
+    for _, v in ipairs(enFolder:GetChildren()) do onEnemyAdded(v) end
+    table.insert(cs, enFolder.ChildAdded:Connect(onEnemyAdded))
+end
+
+local function onStatChange()
+    if not run then return end
+    task.wait()
+    local db = beliObj.Value - lastB
+    local df = fragObj.Value - lastF
+    lastB, lastF = beliObj.Value, fragObj.Value
+
+    if db >= 50000 or df > 0 then
+        if terrorSpawnT and (not sbFolder or #sbFolder:GetChildren() == 0) and (df ~= 150 and df ~= 250 and df ~= 300 and df ~= 500) then
+            local sec = tick() - terrorSpawnT
+            terrorSpawnT = nil
+            sendWH("🦈 Ha Terrorshark", db, df, sec, 15158332)
+            return
+        end
+
+        local oldestSB, oldestT = nil, math.huge
+        for sb, t in pairs(sbTimers) do
+            if not sb.Parent or t < oldestT then
+                oldestSB = sb
+                oldestT = t
+            end
+        end
+
+        local sec = oldestSB and (tick() - oldestT) or (terrorSpawnT and (tick() - terrorSpawnT) or nil)
+        if oldestSB then sbTimers[oldestSB] = nil end
+        if not oldestSB then terrorSpawnT = nil end
+
+        if isRumbling or rumblingTotal >= 2 then
+            rumblingKilled += 1
+            local totalShow = math.max(rumblingTotal, rumblingKilled)
+            local titleStr = string.format("🌊 Mat Nuoc Chan Dong (Sea Beast %d/%d)", rumblingKilled, totalShow)
+            sendWH(titleStr, db, df, sec, 10181046)
+            if sbFolder and #sbFolder:GetChildren() == 0 then
+                isRumbling = false
+                rumblingTotal = 0
+                rumblingKilled = 0
+            end
+        else
+            sendWH("🐉 Ha Sea Beast", db, df, sec, 3447003)
+        end
+    end
+end
+
+table.insert(cs, beliObj.Changed:Connect(onStatChange))
+table.insert(cs, fragObj.Changed:Connect(onStatChange))
+
+-- Theo dõi máu thuyền về 0 -> Tự Reset (Luôn bật sẵn)
+task.spawn(function()
+    while run and task.wait(0.4) do
+        local c = player.Character
+        local h = c and c:FindFirstChildOfClass("Humanoid")
+        if not (h and h.Health > 0) then
+            boat, isResetting = nil, false
+            continue
+        end
+        if h.Sit and h.SeatPart and h.SeatPart:IsA("VehicleSeat") then
+            boat = h.SeatPart.Parent
+        end
+        if boat and not isResetting then
+            local hp = boat:FindFirstChild("Health")
+            if not boat.Parent or (hp and hp.Value <= 0) then
+                isResetting = true
+                boat = nil
+                sendWH("💥 No Thuyen -> Tu Reset", 0, 0, nil, 15548997)
+                task.wait(0.2)
+                h.Health = 0
+            end
+        end
+    end
+end)
+
+-- === GUI NHẬP WEBHOOK HOẶC BỎ QUA ===
+local sg = Instance.new("ScreenGui", G)
+sg.Name = "BF_WH_GUI"
+sg.ResetOnSpawn = false
+
+local fr = Instance.new("Frame", sg)
+fr.Size = UDim2.new(0, 260, 0, 118)
+fr.Position = UDim2.new(0.5, -130, 0.35, 0)
+fr.BackgroundColor3 = Color3.fromRGB(22, 24, 32)
+fr.ClipsDescendants = true
+Instance.new("UICorner", fr).CornerRadius = UDim.new(0, 10)
+
+local stroke = Instance.new("UIStroke", fr)
+stroke.Color = Color3.fromRGB(65, 130, 255)
+stroke.Thickness = 1.5
+
+local title = Instance.new("TextLabel", fr)
+title.Size = UDim2.new(1, -20, 0, 26)
+title.Position = UDim2.new(0, 10, 0, 4)
+title.BackgroundTransparency = 1
+title.Text = "🔗 Dan Link Webhook (Tuy chon)"
+title.TextColor3 = Color3.new(1, 1, 1)
+title.Font = Enum.Font.GothamBold
+title.TextSize = 13
+
+local urlBox = Instance.new("TextBox", fr)
+urlBox.Size = UDim2.new(1, -24, 0, 30)
+urlBox.Position = UDim2.new(0, 12, 0, 34)
+urlBox.BackgroundColor3 = Color3.fromRGB(35, 38, 50)
+urlBox.Text = ""
+urlBox.PlaceholderText = "Dan link Discord vao day..."
+urlBox.TextColor3 = Color3.fromRGB(140, 230, 255)
+urlBox.Font = Enum.Font.Gotham
+urlBox.TextSize = 11
+urlBox.TextTruncate = Enum.TextTruncate.AtEnd
+Instance.new("UICorner", urlBox).CornerRadius = UDim.new(0, 6)
+
+local skipBtn = Instance.new("TextButton", fr)
+skipBtn.Size = UDim2.new(1, -24, 0, 24)
+skipBtn.Position = UDim2.new(0, 12, 0, 70)
+skipBtn.BackgroundColor3 = Color3.fromRGB(50, 54, 70)
+skipBtn.Text = "Bo qua (Chi chay Auto RS No Thuyen)"
+skipBtn.TextColor3 = Color3.fromRGB(210, 215, 230)
+skipBtn.Font = Enum.Font.GothamBold
+skipBtn.TextSize = 11
+Instance.new("UICorner", skipBtn).CornerRadius = UDim.new(0, 6)
+
+local statusLbl = Instance.new("TextLabel", fr)
+statusLbl.Size = UDim2.new(1, -20, 0, 16)
+statusLbl.Position = UDim2.new(0, 10, 0, 97)
+statusLbl.BackgroundTransparency = 1
+statusLbl.Text = "Auto RS No Thuyen da bat san!"
+statusLbl.TextColor3 = Color3.fromRGB(120, 220, 150)
+statusLbl.Font = Enum.Font.Gotham
+statusLbl.TextSize = 10
+
+local function closeGuiSmooth(msg, col)
+    if guiClosed then return end
+    guiClosed = true
+    statusLbl.Text = msg
+    statusLbl.TextColor3 = col
+    stroke.Color = col
+    task.wait(0.4)
+
+    local tweenInfo = TweenInfo.new(0.45, Enum.EasingStyle.Back, Enum.EasingDirection.In)
+    TweenService:Create(fr, tweenInfo, {
+        Size = UDim2.new(0, 0, 0, 0),
+        Position = UDim2.new(0.5, 0, 0.35, 55),
+        BackgroundTransparency = 1
+    }):Play()
+    TweenService:Create(stroke, tweenInfo, { Transparency = 1 }):Play()
+    TweenService:Create(title, tweenInfo, { TextTransparency = 1 }):Play()
+    TweenService:Create(urlBox, tweenInfo, { BackgroundTransparency = 1, TextTransparency = 1 }):Play()
+    TweenService:Create(skipBtn, tweenInfo, { BackgroundTransparency = 1, TextTransparency = 1 }):Play()
+    TweenService:Create(statusLbl, tweenInfo, { TextTransparency = 1 }):Play()
+
+    task.wait(0.5)
+    if sg and sg.Parent then sg:Destroy() end
+end
+
+urlBox:GetPropertyChangedSignal("Text"):Connect(function()
